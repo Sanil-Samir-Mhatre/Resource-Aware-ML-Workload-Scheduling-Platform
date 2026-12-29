@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.tmp/
+.venv/
+*.egg-info/
+*.sqlite*
+results/
+.streamlit/secrets.toml
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials*.json

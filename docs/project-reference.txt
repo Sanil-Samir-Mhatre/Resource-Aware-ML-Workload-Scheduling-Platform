@@ -1,0 +1,289 @@
+Resource-Aware ML Workload Scheduling Platform
+Dec 28, 2026 · [redacted]
+We propose a Kubernetes platform that places machine learning training jobs on mixed GPU types, checks GPU memory before placement, and limits how long a job can be kept waiting. The research question is what that waiting limit costs in average job completion time.
+
+[author details redacted for public release]
+Project details
+Item	Detail
+Title	A Resource-Aware ML Workload Scheduling Platform for Execution and Deployment
+Institute	Fr. C. Rodrigues Institute of Technology, Vashi (Agnel Charities), Department of Computer Engineering
+Group number	18
+Members	[redacted for public release]
+Project coordinator	[redacted for public release]
+Categories	Internal; Application
+SDG	9: Industry, Innovation, and Infrastructure
+Domain	Cloud computing, AI, distributed systems, container orchestration
+Scope: phase 1 covers execution of training jobs. Deployment (serving trained models) is phase 2, because it is judged on response time rather than completion time.
+Problem statement
+Shared GPU clusters mix GPU types, and models do not speed up equally across them. Default Kubernetes scheduling ignores this. Schedulers that favour speed or short jobs can leave other jobs waiting for a very long time.
+Problem	Effect
+GPU types treated alike	Jobs land on unsuitable hardware and finish later
+GPU memory not matched to the job	Out-of-memory failures
+Efficiency-first ordering	Long or large jobs starve
+Fairness-first ordering	Average completion time rises
+Exclusive whole-GPU allocation	GPUs sit underused
+The first four are in scope. GPU sharing (MIG, MPS, time-slicing) is future work.
+Objectives
+1.  Study the limits of default Kubernetes GPU scheduling on mixed hardware.
+2.  Profile each job’s speed and memory need on each GPU type.
+3.  Implement a Gavel-style allocation engine with a memory filter and a tunable waiting limit.
+4.  Run it on Kubernetes with a submission interface and dashboard.
+5.  Measure the trade-off between waiting limit and completion time against standard baselines.
+Changes from the approved proposal
+These need the guide’s agreement.
+Proposal	This report
+“Enhanced Gavel”, not defined	A defined rule, WaitGuard (see Proposed solution)
+Waiting time is one input	A waiting limit is a stated goal with its own metrics
+Profiling and memory suitability presented as enhancements	Treated as features Gavel already has, which we reuse
+Execution and deployment together	Execution first, deployment later
+Data feasibility lists metrics only	Public job traces and measured throughputs
+No mixed-GPU hardware stated	Simulation for scale, a small real cluster for proof
+Title typo “Resuource”	“Resource”
+Literature survey
+The main finding is that heterogeneity-aware scheduling and anti-starvation aging both exist already, including in combination. Results below come from Consensus summaries of the papers, except the Gavel paper, which was read directly. Figures are each paper’s own and are not comparable with one another.
+Base paper: Gavel (Narayanan et al., OSDI 2020)
+• Idea: express a scheduling goal (fairness, makespan, cost) as an optimisation over the share of time each job gets on each GPU type.
+• Method: measure or estimate throughput, solve for shares, then run 6-minute rounds that favour jobs behind their share.
+• Results: on a 48-GPU cluster, average completion time improved 1.5× and makespan 1.2×. In simulation, the headline gains were 3.5× and 2.5×.
+• Limits: no job adaptivity, no new policies, PyTorch-only prototype, and users could game it by manipulating throughput.
+Related work
+Work	What it contributes	What we take from it
+Tiresias (NSDI 2019)	Favours jobs that have had less GPU time	Baseline
+Themis (NSDI 2020)	Finish-time fairness through auctions	Fairness metric
+AlloX (EuroSys 2020)	Lower completion time on mixed hardware	Related baseline
+Sia (SOSP 2023)	Adapts job size; 30 to 93% lower average completion time	Comparison point, not implemented
+OEF (Middleware 2024)	Joint efficiency and fairness across GPU types	Comparison point
+FFT (ICS 2025)	Fairness compensation on mixed GPUs; up to 5.2× faster	Closest prior work
+Ares (TACO 2025)	Shortest-job ordering within fair sharing	Trade-off evidence
+OAK (ICPADS 2026)	Waiting age and restart cost inside each round’s optimisation	Closest prior work
+Hadar (IEEE TC 2026)	Task-level heterogeneity; 1.20× faster total training	Comparison point
+RLTune (SoCC 2025)	Reinforcement learning plus optimisation	Reason to defer learning-based methods
+SchedTune (CCGrid 2022), Horus (TPDS 2021)	Memory- and utilisation-aware placement	Support for the memory filter
+Mamirov (2025, preprint)	Aging and backfilling cut starved jobs from up to 156 to 12 and 18 in simulation	Support for the waiting limit
+What the survey says about each design choice
+• Fairness against speed: speed-first schedulers can starve large jobs, and fairness-first ones often lengthen completion time.
+• Profiling: many training jobs repeat, so stored past runs are a useful throughput estimate.
+• Memory: estimating memory need is still unreliable, so measure it and keep a safety margin.
+• GPU sharing: MIG isolates better, MPS is more flexible, and time-slicing lacks memory isolation.
+• Kubernetes tools: Volcano offers gang scheduling and queues, Kueue job admission and quotas, KAI GPU-aware fair sharing.
+• Evaluation: common traces are Microsoft Philly, Helios and Alibaba. Common metrics are completion time, waiting time, utilisation and overhead.
+Research questions searched
+1.  Limits of default Kubernetes for GPU workloads
+2.  Effect of GPU heterogeneity on completion time
+3.  Gavel against Tiresias, Themis and AlloX
+4.  Methods improving on Gavel since 2023
+5.  Causes of starvation
+6.  Effect of aging and backfilling
+7.  Fairness against completion time
+8.  Throughput prediction with little profiling
+9.  Memory-aware placement and out-of-memory failures
+10.  MIG, MPS and time-slicing
+11.  Reinforcement learning against optimisation and heuristics
+12.  KAI Scheduler, Volcano and Kueue
+13.  Traces and metrics used in evaluation
+⚠️ Read each paper before citing it. The Consensus summaries also cite Zenodo self-deposits, which are not peer reviewed and are left out here.
+Proposed solution
+WaitGuard is a hybrid: a heterogeneity-aware allocation policy decides the normal order, and a waiting limit overrides it for any job that has waited too long. It is not a new optimisation method.
+The algorithm, per round
+1.  Filter by memory. A GPU type is allowed for a job only if the job’s peak memory plus a 10% margin fits.
+2.  Compute target shares when jobs arrive or finish, using a selectable base policy:
+    ◦ Efficiency: maximise total normalised throughput. Fast, but some jobs can get a zero share.
+    ◦ Fairness: Gavel’s max-min fairness.
+3.  Rank by deficit: target share divided by share received, as in Gavel.
+4.  Apply the guard. A job not run for W_max or longer becomes urgent. Urgent jobs go first, in the order they became urgent, on the best allowed GPU that is free.
+5.  Fill the rest by deficit rank. A job that does not fit is skipped so a smaller one can use the GPU.
+6.  Launch or preempt. Running jobs that keep their GPU continue; others checkpoint and stop.
+Because every round reassigns GPUs, step 5 gives the benefit of backfilling without predicting job runtimes.
+When the waiting limit holds
+When every active job needs one GPU, with no failures, at most N active jobs, rounds of length R, and G allowed GPUs for a job:
+\text{wait} \le W_{max} + \left\lceil \frac{N}{G} \right\rceil R
+The reason: after a job becomes urgent, it is passed over only if all G of its allowed GPUs go to jobs that became urgent earlier. Each of those can be ahead only once.
+N is enforced by admission control, which queues new submissions outside the cluster. That outside queue time must be reported too. No bound is claimed for multi-GPU jobs; they are measured instead.
+Throughput and memory profiling
+• A new job runs a short profile on each GPU type and records iterations per second and peak memory.
+• Results are stored by model and batch size and reused for repeat jobs.
+• In simulation, measured throughput tables replace live profiling.
+Contribution and comparison
+Our contribution is an integrated, open Kubernetes platform and a measured study of the waiting-limit trade-off. It is not the first use of aging or of heterogeneity-aware scheduling.
+System	Main strength	Gap for our use	What we do
+Default Kubernetes	Mature and general	No view of per-model speed on each GPU type	Place by measured throughput and memory
+Kueue, Volcano, KAI Scheduler	Queues, quotas, gang scheduling, fair sharing	Not built around per-model speed tables or a user-set waiting limit	Add both, and compare where hardware allows
+Gavel	Heterogeneity-aware policies	Research prototype; no explicit waiting limit	Kubernetes integration plus WaitGuard
+FFT, OAK	Already combine efficiency with starvation handling	Research systems we have not reproduced	Simpler, explainable rule with a stated condition
+Google Colab	Easy hosted notebooks	Closed allocation; hardware not guaranteed	A queue whose rules users can see
+What is distinctive:
+• A waiting limit the administrator sets, with the condition under which it holds.
+• A comparison of that limit across an efficiency policy and a fairness policy.
+• A dashboard showing why each job was placed or kept waiting.
+What we do not claim: that we beat Colab, FFT, OAK or Sia.
+Architecture and technology stack
+[widget]
+The same scheduler code drives both the simulator and the Kubernetes controller, so results from the two can be compared.
+Layer	Technology
+Language	Python 3.11 or later
+Containers and orchestration	Docker, Kubernetes (kind or k3s)
+Simulated nodes	KWOK
+Kubernetes integration	Official Python client, Kopf controller, a custom MLJob resource
+Optimisation	cvxpy with the HiGHS solver
+Training and profiling	PyTorch, pynvml
+Data analysis	NumPy, Pandas
+API and storage	FastAPI, SQLite (PostgreSQL later)
+Monitoring and UI	Prometheus, NVIDIA DCGM exporter on real GPUs, Streamlit
+Tooling	pytest, Git and GitHub, VS Code
+Evaluation
+Baselines: FIFO, shortest remaining time first, least attained service (Tiresias-style), Gavel max-min fairness, the efficiency policy without the guard, and default Kubernetes. KAI Scheduler and Kueue are optional.
+Metrics: average and 99th-percentile completion time; average, 99th-percentile and maximum wait; jobs waiting beyond the limit; makespan; GPU utilisation; finish-time fairness; out-of-memory failures; scheduling and preemption overhead.
+Experiments:
+1.  Sweep W_max (5, 10, 20, 40 rounds, and off) under both base policies.
+2.  Raise the arrival rate until the cluster is overloaded.
+3.  Remove the guard, then the memory filter, to measure each one’s effect.
+4.  Repeat a small workload on a real cluster and compare with simulation.
+Data: arrival patterns from the Microsoft Philly trace, and throughput measurements published with Gavel, supplemented by our own profiles.
+Plan
+A suggested 14 weeks:
+1.  Weeks 1–2: read FFT, OAK and Gavel; agree scope with the guide.
+2.  Weeks 3–5: build the simulator and baselines.
+3.  Weeks 6–7: implement WaitGuard and run the sweeps.
+4.  Weeks 8–10: build the Kubernetes controller and test on simulated nodes.
+5.  Weeks 11–12: profiler, dashboard and real-GPU trial.
+6.  Weeks 13–14: report and demonstration.
+Feasibility and risks
+Area	Assessment	Risk and response
+Technical	Built on Kubernetes and open libraries	Gavel’s 2020 code may not run; reimplement the policies
+Economic	Open-source software	Mixed GPUs are costly; simulate, and borrow or rent briefly
+Data	Public traces and measured tables	Old GPU types in published data; state this
+Operational	Submit, queue and monitor in one place	Checkpointing needs changes to user scripts; provide a small library
+Schedule	Simulator results come first	Kubernetes work slips; the study still stands alone
+Ethics and safety	No human subjects	Users run code on shared machines; isolate containers and limit access
+Pitch
+30 seconds: “Shared GPUs are expensive, and jobs do not run equally well on all of them. Schedulers that chase speed can leave some jobs waiting far too long. We are building a Kubernetes platform that places each job on a suitable GPU and lets the administrator cap the wait, then shows what that cap costs.”
+Slide order: problem, existing systems, gap, algorithm, architecture, live demo, results, limits.
+Demo: submit the same queue twice, guard off then on, and show each job’s wait.
+Likely question	Answer
+What is new?	The integration and the measured trade-off, not aging itself
+Why not reinforcement learning?	It needs more training data and is harder to explain
+Can you guarantee no starvation?	Only under the stated conditions
+Why simulate?	We cannot access a large mixed-GPU cluster
+Gavel in detail
+Gavel separates policy (what share each job should get) from mechanism (how rounds deliver that share).
+Effective throughput is a job’s average speed over the GPU types it is given. T is measured throughput and X is the share of time:
+\text{throughput}(m, X) = \sum_{j} T_{mj} X_{mj}
+Every share lies between 0 and 1, a job’s shares add to at most 1, and no GPU type is oversubscribed.
+Policy	What it optimises
+Max-min fairness	Raise the worst-off job’s speed relative to an equal split
+Makespan	Minimise the finish time of the slowest job in a batch
+Finish-time fairness	Minimise the worst slowdown against having 1/n of the cluster
+FIFO	Give earlier arrivals the fastest GPUs
+Shortest job first	Finish the shortest job soonest
+Cost	Most throughput per unit of cost, optionally with deadlines
+Hierarchical	Fairness across teams, then fairness or FIFO within each
+Round mechanism: priority is target share divided by share received. Each round takes the highest-priority jobs that fit. Exact packing is NP-hard here, so Gavel chooses greedily and corrects in later rounds.
+Other features:
+• Space sharing: two jobs may share a GPU when the pair gives more total throughput.
+• Placement sensitivity: multi-GPU jobs are modelled both packed on one server and spread out.
+• Throughput estimation: a new job is matched to a similar profiled job using matrix completion.
+• Lease renewal: a job staying on the same GPU skips the save and reload.
+Cost of preemption: under 3% with 6-minute rounds. Lease renewal cuts it, for example from 1.58% to 0.25% for ResNet-50.
+Physical cluster results: fairness cut average completion time from 5.1 to 3.4 hours. For a 100-job batch, makespan fell from 21.3 to 17.7 hours against a Gandiva baseline.
+What we leave out: space sharing, placement sensitivity, hierarchical and cost policies.
+Worked example of WaitGuard
+With the guard, job C runs every third round instead of never, for about 1.3% less total normalised throughput. The numbers are invented for illustration.
+The cluster has one fast and one slow GPU. Rounds last 6 minutes, W_max is 12 minutes, and the efficiency policy is used.
+Job	Fast GPU (iterations/s)	Slow GPU (iterations/s)	Speed-up
+A	40	10	4×
+B	12	10	1.2×
+C	30	10	3×
+The efficiency policy gets the most from A on the fast GPU and B on the slow one. C’s target share is zero.
+Round	Start (min)	Fast GPU	Slow GPU	Note
+1	0	A	B	C waits
+2	6	A	B	C has waited 6 minutes
+3	12	C	B	C is urgent and goes first
+4	18	A	B	C’s wait restarts
+5	24	A	B	C has waited 6 minutes
+6	30	C	B	C is urgent again
+Normalised throughput is a job’s speed divided by its speed under an equal split. The total is 3.76 in a normal round and 3.61 in an urgent round.
+The formula allows C to wait up to 24 minutes here; it waits 12. Under max-min fairness C would not starve, which is why the experiments test both policies.
+How the platform works for a user
+1.  The user uploads a training script or container image, and states the model, batch size and GPU count.
+2.  Admission control accepts the job or holds it in the outside queue.
+3.  The profiler runs it briefly on each GPU type, unless a stored profile exists.
+4.  The scheduler places it round by round; the job checkpoints when preempted.
+5.  The dashboard shows its state, wait, GPU and the reason for the last decision.
+6.  On completion, the user downloads the model and logs.
+Job states: submitted, held, profiling, ready, running, paused, completed, failed or cancelled.
+Data the platform stores
+Record	Main fields
+Job	ID, owner, model, batch size, GPUs, status, iterations done and remaining, checkpoint path
+Profile	Model, batch size, GPU type, throughput, peak memory, measured or published
+GPU	Node, type, memory, health
+Round decision	Time, job, GPU, reason (urgent or deficit)
+Metric	Waits, completion time, utilisation, overhead
+Failures to handle
+Failure	Response
+Out of memory	Raise the job’s memory estimate and retry on a larger GPU; stop after two failures
+Node lost	Resume from the last checkpoint
+Job ignores the stop signal	Force stop after a time limit and lose that round’s progress
+Scheduler restarts	Rebuild state from the database and the running pods
+No GPU is large enough	Reject at submission with the reason
+Security
+Users run their own code, so containers run without root, with resource limits, no host access and no platform credentials. Users see and cancel only their own jobs.
+Testing
+• Hand-worked examples against the simulator, starting with the one above.
+• Randomised tests of the waiting limit.
+• End-to-end tests on simulated Kubernetes nodes.
+• A real-GPU run compared with the simulation.
+Further survey findings
+These come from the Consensus summaries and need checking against the papers.
+Sharing one GPU (future work)
+Method	Isolation	Trade-off
+MIG	Strong, for compute and memory	Fixed partition sizes, only on supported GPUs
+MPS	Compute only; memory is shared	Flexible, but contention can slow jobs
+Time-slicing	No memory isolation	Simple, with context-switch cost
+MIGER, which combines MIG and MPS, reports 36% lower completion time than MIG alone.
+Choice of method
+Method	Strength	Weakness	Decision
+Heuristics (FIFO, shortest job)	Simple and fast	Ignore fairness or hardware	Baselines
+Optimisation (Gavel, Sia)	Explicit goal, explainable	Needs throughput data; solving grows with job count	Chosen
+Reinforcement learning (RLTune)	Adapts without profiling	Training data, overhead, hard to explain	Deferred
+Other points
+• SchedTune reports 17.5% lower makespan than default Kubernetes by predicting memory use.
+• Horus estimates GPU use from the model’s structure, avoiding a profiling run.
+• Identical tasks can need different amounts of memory on different GPU generations, so profile per type.
+• Alibaba’s 6,000-GPU cluster study found low utilisation and long queues together.
+Team split and open decisions
+A suggested split across the four members:
+Workstream	Covers
+Scheduling	Policies, WaitGuard, the waiting-limit tests
+Simulation and evaluation	Traces, baselines, experiments, plots
+Kubernetes	MLJob resource, controller, deployment
+Product	Job library, profiler, API, dashboard
+Open decisions:
+[ ] Does the guide accept the narrower claim and deployment as phase 2?
+[ ] Which real GPUs can the team use, and for how long?
+[ ] What are the review dates, to fit the 14-week plan?
+[ ] Must the result be publishable, or is a working platform enough?
+Further viva questions
+Question	Answer
+Why not use Gavel directly?	It is a research prototype without Kubernetes integration or an explicit waiting limit
+Why not Kueue or KAI Scheduler?	They are production tools; we study per-model speed with a set waiting limit
+What does the guard cost?	Some speed; measuring how much is the point of the study
+What if every job is urgent?	Order becomes first-come by urgency, so efficiency is lost; a larger W_max or fewer active jobs helps
+How are memory needs known?	Measured in the profiling run, with a 10% margin
+How is this cloud computing?	It manages shared, pooled GPU resources through Kubernetes
+How does it map to SDG 9?	It aims to get more work from costly computing infrastructure
+References
+• Narayanan et al. (2020). Heterogeneity-aware cluster scheduling policies for deep learning workloads. OSDI.
+• Gu et al. (2019). Tiresias: a GPU cluster manager for distributed deep learning. NSDI.
+• Mahajan et al. (2020). Themis: fair and efficient GPU cluster scheduling. NSDI.
+• Le et al. (2020). AlloX: compute allocation in hybrid clusters. EuroSys.
+• Subramanya et al. (2023). Sia. SOSP.
+• Mo et al. (2024). Optimal resource efficiency with fairness in heterogeneous GPU clusters. Middleware.
+• Mo et al. (2025). Fast and fair training for deep learning in heterogeneous GPU clusters. ICS.
+• Liu et al. (2025). Ares: fair and efficient scheduling with elastic fair queuing. ACM TACO.
+• Aljbab and Barrak (2026). OAK: restart- and age-aware scheduling. ICPADS.
+• Sultana et al. (2026). Resource heterogeneity-aware and utilization-enhanced scheduling. IEEE Transactions on Computers.
+• Dongare et al. (2025). Hybrid learning and optimization-based scheduling. SoCC.
+• Albahar et al. (2022). SchedTune. CCGrid.
+• Yeung et al. (2021). Horus. IEEE TPDS.
+• Mamirov (2025). Reducing fragmentation and starvation in GPU clusters. arXiv preprint.
+• Ye et al. (2024). Deep learning workload scheduling in GPU datacenters: a survey. ACM Computing Surveys.

@@ -1,0 +1,9 @@
+# Streamlit Community Cloud and local web dashboard
+streamlit>=1.61,<2
+numpy>=1.26,<3
+scipy>=1.11,<2
+pandas>=2.2,<3
+altair>=5,<7
+fastapi>=0.110,<1
+uvicorn>=0.27,<1
+websockets>=12,<17

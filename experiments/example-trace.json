@@ -1,0 +1,5 @@
+[
+  {"id":"A","arrival":0,"iterations":1200,"gpus":1,"memory":8,"throughput":{"fast":40,"slow":10}},
+  {"id":"B","arrival":0,"iterations":900,"gpus":1,"memory":8,"throughput":{"fast":25,"slow":20}},
+  {"id":"C","arrival":15,"iterations":2000,"gpus":2,"memory":12,"throughput":{"fast":25,"slow":12}}
+]

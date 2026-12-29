@@ -1,0 +1,49 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: mljobs.waitguard.example.org
+spec:
+  group: waitguard.example.org
+  scope: Namespaced
+  names:
+    plural: mljobs
+    singular: mljob
+    kind: MLJob
+    shortNames: [mlj]
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              required: [iterations, gpus, memory, throughput, image, command, policy]
+              properties:
+                iterations: {type: integer, minimum: 1}
+                gpus: {type: integer, minimum: 1}
+                memory: {type: number, minimum: 0.01}
+                throughput:
+                  type: object
+                  additionalProperties: {type: number, minimum: 0}
+                image: {type: string}
+                command:
+                  type: array
+                  minItems: 1
+                  items: {type: string}
+                policy:
+                  type: string
+                  enum: [kubernetes, fifo, srtf, las, fairness, efficiency, waitguard]
+                wMax: {type: number, nullable: true, minimum: 0}
+                objective: {type: string, enum: [efficiency, fairness]}
+                runId: {type: string, pattern: '^[a-z0-9-]+$'}
+                arrivalSeconds: {type: number, minimum: 0}
+                expectedJobs: {type: integer, minimum: 1}
+                originalId: {type: string}
+            status:
+              type: object
+              x-kubernetes-preserve-unknown-fields: true

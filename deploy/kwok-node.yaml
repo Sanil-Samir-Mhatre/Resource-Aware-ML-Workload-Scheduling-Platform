@@ -1,0 +1,22 @@
+# Apply only to a cluster with KWOK installed.
+apiVersion: v1
+kind: Node
+metadata:
+  name: kwok-fast
+  labels:
+    kwok.x-k8s.io/node: fake
+    waitguard.example.org/gpu-type: fast
+  annotations:
+    kwok.x-k8s.io/node: fake
+spec: {}
+status:
+  capacity:
+    cpu: "8"
+    memory: 32Gi
+    pods: "100"
+    nvidia.com/gpu: "2"
+  allocatable:
+    cpu: "8"
+    memory: 32Gi
+    pods: "100"
+    nvidia.com/gpu: "2"
